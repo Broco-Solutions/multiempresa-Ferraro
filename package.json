@@ -16,7 +16,8 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "playwright test",
     "auth:schema": "tsx --env-file=.env.local scripts/auth-schema.ts",
-    "auth:bootstrap": "tsx --env-file=.env.local scripts/bootstrap-owner.ts"
+    "auth:bootstrap": "tsx --env-file=.env.local scripts/bootstrap-owner.ts",
+    "auth:second-access": "tsx --env-file=.env.local scripts/enable-second-access.ts"
   },
   "dependencies": {
     "@tailwindcss/postcss": "4.3.5",

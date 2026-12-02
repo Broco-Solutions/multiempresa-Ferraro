@@ -43,20 +43,35 @@ export const bootstrapOwnerEnvSchema = authEnvSchema.extend({
 });
 
 /** Require the reviewed one-owner index as well as exactly one active persisted account. */
+/**
+ * Accept the original single-owner schema and the explicitly provisioned
+ * two-account schema. No third account is ever authorized; abnormal migration
+ * states fail closed. Each account's active status is checked independently.
+ */
 export async function isPersistedOwner(database: Pool, userId: string): Promise<boolean> {
   const result = await database.query(`
+    WITH auth_state AS (
+      SELECT
+        (SELECT COUNT(*) FROM "user") AS account_count,
+        EXISTS (
+          SELECT 1 FROM pg_index i
+          JOIN pg_class idx ON idx.oid = i.indexrelid
+          JOIN pg_class tbl ON tbl.oid = i.indrelid
+          JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+          WHERE idx.relname = 'single_owner' AND tbl.relname = 'user'
+            AND ns.nspname = current_schema() AND i.indisunique AND i.indisvalid
+            AND pg_get_expr(i.indexprs, i.indrelid) = 'true'
+        ) AS has_single_owner_index
+    )
     SELECT u.id
-    FROM "user" u
+    FROM "user" u CROSS JOIN auth_state s
     WHERE u.id = $1 AND u.active = true
-      AND (SELECT count(*) FROM "user") = 1
-      AND EXISTS (
-        SELECT 1 FROM pg_index i
-        JOIN pg_class idx ON idx.oid = i.indexrelid
-        JOIN pg_class tbl ON tbl.oid = i.indrelid
-        JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
-        WHERE idx.relname = 'single_owner' AND tbl.relname = 'user'
-          AND ns.nspname = current_schema() AND i.indisunique AND i.indisvalid
-          AND pg_get_expr(i.indexprs, i.indrelid) = 'true'
+      AND (
+        (s.account_count = 1 AND s.has_single_owner_index)
+        OR (s.account_count = 2 AND NOT EXISTS (
+          SELECT 1 FROM pg_class idx JOIN pg_namespace ns ON ns.oid = idx.relnamespace
+          WHERE idx.relname = 'single_owner' AND ns.nspname = current_schema()
+        ))
       )
   `, [userId]);
   return result.rowCount === 1;

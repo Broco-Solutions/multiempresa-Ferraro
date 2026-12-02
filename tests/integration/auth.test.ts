@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAuth, isPersistedOwner } from '../../src/infrastructure/auth/config';
 import { hashPassword } from '../../src/infrastructure/auth/password';
+import { enableSecondAccess, inspectSecondAccess } from '../../scripts/second-access-operation';
 import { ownerEmail, ownerPassword, testPool, testSecret } from '../fixtures/auth';
 
 // No silent fallback to a production DB. See README for the isolated Docker command.
@@ -85,4 +86,79 @@ describe.skipIf(!process.env.AUTH_TEST_DATABASE_URL)('persistent owner authentic
     expect(await isPersistedOwner(pool, id)).toBe(false);
     await pool.query('CREATE UNIQUE INDEX single_owner ON "user" ((true))');
   });
+  it('rolls back a failed second-account transaction and keeps the first owner working', async () => {
+    const client = await pool.connect();
+    try { expect((await inspectSecondAccess(client)).mode).toBe('single'); }
+    finally { client.release(); }
+
+    await expect(enableSecondAccess(pool, {
+      name: null as unknown as string,
+      email: 'second@example.test',
+      passwordHash: await hashPassword('second-owner-password-2026'),
+    })).rejects.toThrow('SECOND_ACCESS_REFUSED');
+
+    const verified = await pool.connect();
+    try { expect((await inspectSecondAccess(verified)).mode).toBe('single'); }
+    finally { verified.release(); }
+    expect(await isPersistedOwner(pool, id)).toBe(true);
+    expect((await login()).status).toBe(200);
+  });
+
+  it('supports independent accounts and sessions after the atomic transition', async () => {
+    const originalCookie = await cookie();
+    const secondEmail = 'ferraro-owner@example.test';
+    const secondPassword = 'second-owner-password-2026';
+    let secondId: string | undefined;
+    try {
+      secondId = await enableSecondAccess(pool, {
+        name: 'Ferraro Owner',
+        email: secondEmail,
+        passwordHash: await hashPassword(secondPassword),
+      });
+      const verifyClient = await pool.connect();
+      try { expect((await inspectSecondAccess(verifyClient)).mode).toBe('double'); }
+      finally { verifyClient.release(); }
+
+      expect(await isPersistedOwner(pool, id)).toBe(true);
+      expect(await isPersistedOwner(pool, secondId)).toBe(true);
+      expect((await (await auth.handler(request('/get-session', undefined, originalCookie))).json()).user.id).toBe(id);
+
+      const secondLogin = await login(auth, secondPassword, secondEmail);
+      expect(secondLogin.status).toBe(200);
+      const secondCookie = secondLogin.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+      expect(secondCookie).not.toBe(originalCookie);
+      expect((await (await auth.handler(request('/get-session', undefined, secondCookie))).json()).user.id).toBe(secondId);
+
+      await expect(enableSecondAccess(pool, {
+        name: 'Third Account',
+        email: 'third@example.test',
+        passwordHash: await hashPassword('another-private-password-2026'),
+      })).rejects.toThrow('SECOND_ACCESS_REFUSED');
+      expect((await pool.query('SELECT COUNT(*)::integer AS total FROM "user"')).rows[0].total).toBe(2);
+
+      await pool.query('UPDATE "user" SET active=false WHERE id=$1', [secondId]);
+      expect(await isPersistedOwner(pool, secondId)).toBe(false);
+      expect(await isPersistedOwner(pool, id)).toBe(true);
+      await pool.query('UPDATE "user" SET active=true WHERE id=$1', [secondId]);
+
+      const thirdId = randomUUID();
+      await pool.query('INSERT INTO "user" (id,name,email,"emailVerified",active) VALUES ($1,$2,$3,true,true)', [thirdId, 'Unexpected', 'unexpected@example.test']);
+      try {
+        expect(await isPersistedOwner(pool, id)).toBe(false);
+        expect(await isPersistedOwner(pool, secondId)).toBe(false);
+      } finally {
+        await pool.query('DELETE FROM "user" WHERE id=$1', [thirdId]);
+      }
+
+      expect(await isPersistedOwner(pool, id)).toBe(true);
+      expect(await isPersistedOwner(pool, secondId)).toBe(true);
+    } finally {
+      // Restore the original one-owner fixture for all other tests.
+      if (secondId) {
+        await pool.query('DELETE FROM "user" WHERE id=$1', [secondId]);
+        await pool.query('CREATE UNIQUE INDEX single_owner ON "user" ((true))');
+      }
+    }
+  });
+
 });
