@@ -5,10 +5,21 @@ export const dynamic = 'force-dynamic';
 async function handle(request: Request) {
   const path = new URL(request.url).pathname;
   const allowed = request.method === 'POST'
-    ? ['/api/auth/sign-in/email', '/api/auth/sign-out']
+    ? ['/api/auth/sign-in/email', '/api/auth/sign-out', '/api/auth/change-password']
     : ['/api/auth/get-session'];
   if (!allowed.includes(path)) return Response.json({ message: 'No disponible.' }, { status: 404, headers: { 'Cache-Control': 'no-store' } });
   try {
+    // Password changes require the same persisted authorization as financial pages.
+    // Better Auth verifies the current password and enforces origin/CSRF checks.
+    if (path === '/api/auth/change-password') {
+      const session = await getAuth().api.getSession({
+        headers: request.headers, query: { disableCookieCache: true },
+      });
+      if (!session?.user.active || new Date(session.session.expiresAt).getTime() <= Date.now() ||
+          !await isOwnerAccount(session.user.id)) {
+        return Response.json({ message: 'No autorizado.' }, { status: 401, headers: { 'Cache-Control': 'no-store' } });
+      }
+    }
     const response = await getAuth().handler(request);
     response.headers.set('Cache-Control', 'private, no-store');
     if (path === '/api/auth/get-session' && response.ok) {

@@ -20,8 +20,8 @@ describe('closed authorization boundary', () => {
     expect(response.status).toBe(503);
     expect(await response.text()).not.toContain('credentials');
   });
-  it('does not publish registration, password or user administration endpoints', async () => {
-    for (const path of ['sign-up/email', 'reset-password', 'change-password', 'update-user', 'delete-user']) {
+  it('does not publish registration, password recovery or user administration endpoints', async () => {
+    for (const path of ['sign-up/email', 'request-password-reset', 'reset-password', 'update-user', 'delete-user']) {
       expect((await POST(new Request(`https://app.example.com/api/auth/${path}`, { method: 'POST' }))).status).toBe(404);
     }
     expect(getAuth).not.toHaveBeenCalled();
@@ -32,6 +32,29 @@ describe('closed authorization boundary', () => {
     expect(await response.text()).not.toContain('SQL');
     getAuth.mockReturnValue({ handler: async () => Response.json({ user: { id: 'owner-id', active: false } }) });
     expect(await (await GET(new Request('https://app.example.com/api/auth/get-session'))).json()).toBeNull();
+  });
+  it('limits password changes to a current, active and authorized persisted account', async () => {
+    const handler = vi.fn(async () => Response.json({ status: true }));
+    const getSession = vi.fn();
+    getAuth.mockReturnValue({ handler, api: { getSession } });
+    const request = () => new Request('https://app.example.test/api/auth/change-password', { method: 'POST' });
+    const session = { user: { id: 'authorized-id', active: true }, session: { expiresAt: new Date(Date.now() + 60000) } };
+
+    getSession.mockResolvedValue(null);
+    expect((await POST(request())).status).toBe(401);
+    getSession.mockResolvedValue({ ...session, user: { ...session.user, active: false } });
+    expect((await POST(request())).status).toBe(401);
+    getSession.mockResolvedValue({ ...session, session: { expiresAt: new Date(Date.now() - 60000) } });
+    expect((await POST(request())).status).toBe(401);
+    getSession.mockResolvedValue(session);
+    isOwnerAccount.mockResolvedValue(false);
+    expect((await POST(request())).status).toBe(401);
+    expect(handler).not.toHaveBeenCalled();
+
+    isOwnerAccount.mockResolvedValue(true);
+    expect((await POST(request())).status).toBe(200);
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(getSession).toHaveBeenCalledWith(expect.objectContaining({ query: { disableCookieCache: true } }));
   });
   it('does not require an owner email environment variable and checks persisted ownership', async () => {
     // Public CA from Node's trust store; no production certificate or credentials.
