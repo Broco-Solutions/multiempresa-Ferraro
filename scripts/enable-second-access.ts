@@ -11,11 +11,15 @@ import { enableSecondAccess, inspectSecondAccess } from './second-access-operati
 const args = process.argv.slice(2);
 const apply = args.length === 1 && args[0] === '--apply';
 const inspectOnly = args.length === 0 || (args.length === 1 && args[0] === '--check');
+let keypressInitialized = false;
 
 async function hiddenInput(label: string): Promise<string> {
   if (!stdin.isTTY || !stdout.isTTY) throw new Error('INTERACTIVE_TTY_REQUIRED');
   stdout.write(label);
-  emitKeypressEvents(stdin);
+  if (!keypressInitialized) {
+    emitKeypressEvents(stdin);
+    keypressInitialized = true;
+  }
   const previousRaw = stdin.isRaw;
   stdin.setRawMode(true);
   stdin.resume();

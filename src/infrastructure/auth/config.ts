@@ -42,7 +42,7 @@ export const bootstrapOwnerEnvSchema = authEnvSchema.extend({
   BOOTSTRAP_OWNER_PASSWORD: z.string().min(12).max(128),
 });
 
-/** Require the reviewed one-owner index as well as exactly one active persisted account. */
+
 /**
  * Accept the original single-owner schema and the explicitly provisioned
  * two-account schema. No third account is ever authorized; abnormal migration
