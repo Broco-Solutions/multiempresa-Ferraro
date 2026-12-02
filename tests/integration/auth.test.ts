@@ -74,6 +74,39 @@ describe.skipIf(!process.env.AUTH_TEST_DATABASE_URL)('persistent owner authentic
     const expired = await cookie(); await pool.query('UPDATE "session" SET "expiresAt" = NOW() - interval \'1 second\'');
     expect(await (await auth.handler(request('/get-session', undefined, expired))).json()).toBeNull();
   });
+  it('lets an authenticated owner change only their own password', async () => {
+    const changedPassword = 'new-owner-password-2026';
+    const originalCookie = await cookie();
+    const otherSession = await cookie();
+    try {
+      const withoutSession = await auth.handler(request('/change-password', {
+        currentPassword: ownerPassword, newPassword: changedPassword, revokeOtherSessions: true,
+      }));
+      expect(withoutSession.status).not.toBe(200);
+
+      const incorrect = await auth.handler(request('/change-password', {
+        currentPassword: 'incorrect-password-2026', newPassword: changedPassword, revokeOtherSessions: true,
+      }, originalCookie));
+      expect(incorrect.status).not.toBe(200);
+
+      const changed = await auth.handler(request('/change-password', {
+        currentPassword: ownerPassword, newPassword: changedPassword, revokeOtherSessions: true,
+      }, originalCookie));
+      expect(changed.status).toBe(200);
+      const account = await pool.query('SELECT password FROM account WHERE "userId" = $1', [id]);
+      expect(account.rows[0].password).toMatch(/^\$argon2id\$/);
+      expect(account.rows[0].password).not.toContain(changedPassword);
+
+      const revoked = await auth.handler(request('/get-session', undefined, otherSession));
+      expect(await revoked.json()).toBeNull();
+      expect((await login()).status).not.toBe(200);
+      expect((await login(auth, changedPassword)).status).toBe(200);
+    } finally {
+      // Restore isolated test fixtures even if an assertion fails.
+      await pool.query('UPDATE account SET password=$1, "updatedAt"=NOW() WHERE "userId"=$2',
+        [await hashPassword(ownerPassword), id]);
+    }
+  });
   it('refuses disabled users and additional owners at database level', async () => {
     expect(await isPersistedOwner(pool, id)).toBe(true);
     await pool.query('UPDATE "user" SET active=false');
@@ -128,6 +161,17 @@ describe.skipIf(!process.env.AUTH_TEST_DATABASE_URL)('persistent owner authentic
       const secondCookie = secondLogin.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
       expect(secondCookie).not.toBe(originalCookie);
       expect((await (await auth.handler(request('/get-session', undefined, secondCookie))).json()).user.id).toBe(secondId);
+
+      const secondChangedPassword = 'updated-second-password-2026';
+      const changed = await auth.handler(request('/change-password', {
+        currentPassword: secondPassword, newPassword: secondChangedPassword, revokeOtherSessions: true,
+      }, secondCookie));
+      expect(changed.status).toBe(200);
+      expect((await login(auth, secondPassword, secondEmail)).status).not.toBe(200);
+      expect((await login(auth, secondChangedPassword, secondEmail)).status).toBe(200);
+      // A credential change for one account must never revoke the other account.
+      expect((await (await auth.handler(request('/get-session', undefined, originalCookie))).json()).user.id).toBe(id);
+
 
       await expect(enableSecondAccess(pool, {
         name: 'Third Account',
